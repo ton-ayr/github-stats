@@ -11,6 +11,11 @@ issue_contributions: u32 = 0,
 commit_contributions: u32 = 0,
 pr_contributions: u32 = 0,
 review_contributions: u32 = 0,
+// All-time totals, including private and organization repositories the token
+// can read. Commits come from the commit search API (default branches only);
+// pull requests come from the viewer's authored pull requests.
+total_commits: u32 = 0,
+total_prs: u32 = 0,
 
 const Statistics = @This();
 
@@ -123,8 +128,83 @@ pub fn init(
 
     var self: Statistics = try getRepos(allocator, &arena, client);
     errdefer self.deinit(allocator);
+    try self.getTotals(&arena, client);
     try self.getLinesChanged(&arena, io, client, max_retries);
     return self;
+}
+
+/// Fetches all-time commit and pull request totals. Failures are logged and
+/// leave the totals at zero instead of aborting the whole run.
+fn getTotals(
+    self: *Statistics,
+    arena: *std.heap.ArenaAllocator,
+    client: *HttpClient,
+) !void {
+    std.log.info("Getting total commits...", .{});
+    const commits_response = try client.rest(
+        try std.mem.concat(
+            arena.allocator(),
+            u8,
+            &.{
+                "https://api.github.com/search/commits?per_page=1&q=author:",
+                self.user,
+            },
+        ),
+    );
+    defer client.allocator.free(commits_response.body);
+    if (commits_response.status == .ok) {
+        if (std.json.parseFromSliceLeaky(
+            struct { total_count: u32 },
+            arena.allocator(),
+            commits_response.body,
+            .{ .ignore_unknown_fields = true },
+        )) |parsed| {
+            self.total_commits = parsed.total_count;
+        } else |_| {
+            std.log.warn("Could not parse total commits.", .{});
+        }
+    } else {
+        std.log.warn(
+            "Failed to get total commits ({?s})",
+            .{commits_response.status.phrase()},
+        );
+    }
+
+    std.log.info("Getting total pull requests...", .{});
+    const prs_response = try client.graphql(
+        \\query {
+        \\  viewer {
+        \\    pullRequests {
+        \\      totalCount
+        \\    }
+        \\  }
+        \\}
+    , null);
+    defer client.allocator.free(prs_response.body);
+    if (prs_response.status == .ok) {
+        if (std.json.parseFromSliceLeaky(
+            struct { data: struct { viewer: struct {
+                pullRequests: struct { totalCount: u32 },
+            } } },
+            arena.allocator(),
+            prs_response.body,
+            .{ .ignore_unknown_fields = true },
+        )) |parsed| {
+            self.total_prs = parsed.data.viewer.pullRequests.totalCount;
+        } else |_| {
+            std.log.warn("Could not parse total pull requests.", .{});
+        }
+    } else {
+        std.log.warn(
+            "Failed to get total pull requests ({?s})",
+            .{prs_response.status.phrase()},
+        );
+    }
+
+    std.log.info(
+        "Got {d} total commits and {d} total pull requests",
+        .{ self.total_commits, self.total_prs },
+    );
 }
 
 pub fn initFromJson(allocator: std.mem.Allocator, s: []const u8) !Statistics {
