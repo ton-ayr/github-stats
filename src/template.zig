@@ -17,7 +17,7 @@ fn decimalToString(allocator: std.mem.Allocator, n: anytype) ![]const u8 {
     var j: usize = s.len - 1;
     while (true) {
         if ((result.len - i) % 4 == 0) {
-            result[i] = ',';
+            result[i] = '.';
             i -= 1;
         }
         result[i] = s[j];
